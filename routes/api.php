@@ -36,7 +36,7 @@ Route::post('/login', function (Request $request) {
             'nombre'    => $perfil->name_customer ?? $perfil->name_professional ?? $perfil->name_administrative ?? 'Usuario',
             'apellido'  => $perfil->lastname_customer ?? $perfil->lastname_professional ?? $perfil->lastname_administrative ?? '',
         ],
-    ]);
+    ], 200);
 });
 
 // 2. REGISTRO DE CLIENTE DESDE FLUTTER
@@ -68,7 +68,7 @@ Route::post('/registro', function (Request $request) {
     ], 201);
 });
 
-// 3. CATÁLOGOS GENERALES (Servicios, Categorías, Localidades, Barrios, Métodos de Pago)
+// 3. CATÁLOGOS GENERALES (Servicios, Localidades, Barrios, Métodos de Pago)
 Route::get('/catalogos', function () {
     $servicios = DB::table('SERVICE as s')
         ->join('CATEGORY as c', 'c.id_category', '=', 's.CATEGORY_id_category')
@@ -87,8 +87,9 @@ Route::get('/catalogos', function () {
         'localidades' => $localidades,
         'barrios'     => $barrios,
         'metodosPago' => $metodosPago,
-    ]);
+    ], 200);
 });
+
 // 4. PROFESIONALES POR LOCALIDAD/ZONA Y HORARIOS DISPONIBLES
 Route::get('/profesionales', function (Request $request) {
     $query = DB::table('PROFESSIONAL as p')
@@ -131,9 +132,8 @@ Route::get('/profesionales', function (Request $request) {
         return $pro;
     });
 
-    return response()->json(['ok' => true, 'profesionales' => $profesionales]);
+    return response()->json(['ok' => true, 'profesionales' => $profesionales], 200);
 });
-
 // 5. CREAR RESERVA DESDE FLUTTER (Soporta multi-servicio y cantidad de personas)
 Route::post('/reservar', function (Request $request) {
     $idsServicios = (array) $request->input('id_services', []);
@@ -228,189 +228,120 @@ Route::post('/reservar', function (Request $request) {
 
     return response()->json([
         'ok'             => true,
-        'mensaje'        => 'Cita reservada exitosamente',
+        'mensaje'        => 'Reserva creada exitosamente',
         'id_reservation' => $idReservation,
         'total_pagar'    => $totalPagar,
     ], 201);
 });
-// 6. MIS CITAS (Cliente o Profesional)
-Route::get('/mis-citas/{rol}/{idPerfil}', function ($rol, $idPerfil) {
-    $query = DB::table('RESERVATION as rs')
-        ->join('REQUEST as rq', 'rq.id_request', '=', 'rs.REQUEST_id_request')
-        ->leftJoin('ADDRESS as ad', 'ad.id_address', '=', 'rs.ADDRESS_id_address')
-        ->join('AGENDA as a', 'a.id_agenda', '=', 'rs.AGENDA_id_agenda')
-        ->join('PROFESSIONAL as p', 'p.id_professional', '=', 'a.PROFESSIONAL_id_professional')
-        ->join('CUSTOMER as cu', 'cu.id_customer', '=', 'rq.CUSTOMER_id_customer')
-        ->join('REQUEST_DETAIL as rd', 'rd.REQUEST_id_request', '=', 'rq.id_request')
-        ->join('SERVICE as s', 's.id_service', '=', 'rd.SERVICE_id_service')
-        ->select(
-            'rs.id_reservation',
-            'rs.status_reservation',
-            'a.date_agenda',
-            'a.start_hour_agenda',
-            'p.name_professional',
-            'p.lastname_professional',
-            'cu.name_customer',
-            'cu.lastname_customer',
-            'cu.phone_customer',
-            DB::raw('GROUP_CONCAT(s.name_service SEPARATOR " + ") as name_service'),
-            DB::raw('SUM(rd.unit_price_request_detail * rd.quantity_request_detail) as price_service'),
-            'ad.reference_address as address_request'
-        )
-        ->groupBy(
-            'rs.id_reservation', 'rs.status_reservation',
-            'a.date_agenda', 'a.start_hour_agenda',
-            'p.name_professional', 'p.lastname_professional',
-            'cu.name_customer', 'cu.lastname_customer', 'cu.phone_customer',
-            'ad.reference_address'
-        )
-        ->orderByDesc('a.date_agenda');
 
-    if ($rol === 'cliente') {
-        $query->where('rq.CUSTOMER_id_customer', $idPerfil);
-    } elseif ($rol === 'profesional') {
-        $query->where('a.PROFESSIONAL_id_professional', $idPerfil);
-    }
+// =========================================================================
+// 6. ENDPOINTS RESTful COMPLETOS (GET, POST, PUT, DELETE) — SERVICIOS Y CITAS
+// =========================================================================
 
-    return response()->json(['ok' => true, 'citas' => $query->get()]);
-});
-
-// 7. CANCELAR CITA DESDE FLUTTER
-Route::post('/reserva/{id}/cancelar', function (Request $request, $id) {
-    $reserva = DB::table('RESERVATION')->where('id_reservation', $id)->first();
-    if (!$reserva || $reserva->status_reservation === 'Cancelada') {
-        return response()->json(['ok' => false, 'mensaje' => 'Reserva no encontrada o ya cancelada'], 404);
-    }
-
-    DB::table('RESERVATION')->where('id_reservation', $id)->update(['status_reservation' => 'Cancelada']);
-
-    DB::table('CANCELLATION')->insert([
-        'reason_cancellation'        => $request->reason_cancellation ?? 'Cancelada desde App Móvil',
-        'datetime_cancellation'      => now(),
-        'cancelled_by_cancellation'  => $request->cancelled_by ?? 'Cliente',
-        'RESERVATION_id_reservation' => $id,
-    ]);
-
-    DB::table('AGENDA')->where('id_agenda', $reserva->AGENDA_id_agenda)->update(['status_agenda' => 1]);
-
-    return response()->json(['ok' => true, 'mensaje' => 'Cita cancelada y horario liberado']);
-});
-// 8. CALIFICAR CITA (CLIENTE)
-Route::post('/resena', function (Request $request) {
-    $yaCalificada = DB::table('RATING')->where('RESERVATION_id_reservation', $request->id_reservation)->exists();
-    if ($yaCalificada) {
-        return response()->json(['ok' => false, 'mensaje' => 'Esta cita ya fue calificada'], 422);
-    }
-
-    DB::table('RATING')->insert([
-        'score_rating'               => $request->score_rating,
-        'comment_rating'             => $request->comment_rating,
-        'date_rating'                => now(),
-        'RESERVATION_id_reservation' => $request->id_reservation,
-    ]);
-
-    return response()->json(['ok' => true, 'mensaje' => '¡Gracias por tu calificación!']);
-});
-
-// 9. PANEL PROFESIONAL (Agendas, Especialidades y Reseñas)
-Route::get('/profesional/{idPro}/datos', function ($idPro) {
-    $agendas = DB::table('AGENDA')
-        ->where('PROFESSIONAL_id_professional', $idPro)
-        ->orderBy('date_agenda')
-        ->orderBy('start_hour_agenda')
+// GET: Consultar todos los servicios activos o uno específico por ID
+Route::get('/servicios', function () {
+    $servicios = DB::table('SERVICE as s')
+        ->join('CATEGORY as c', 'c.id_category', '=', 's.CATEGORY_id_category')
+        ->select('s.*', 'c.name_category')
+        ->where('s.status_service', 1)
+        ->orderByDesc('s.id_service')
         ->get();
 
-    $especialidades = DB::table('SPECIALTY')->orderBy('name_specialty')->get();
-    $misEspecialidades = DB::table('SPECIALTY_has_PROFESSIONAL as ps')
-        ->join('SPECIALTY as sp', 'sp.id_specialty', '=', 'ps.SPECIALTY_id_specialty')
-        ->where('ps.PROFESSIONAL_id_professional', $idPro)
-        ->select('sp.*')
-        ->get();
-
-    $resenas = DB::table('RATING as rt')
-        ->join('RESERVATION as rs', 'rs.id_reservation', '=', 'rt.RESERVATION_id_reservation')
-        ->join('AGENDA as a', 'a.id_agenda', '=', 'rs.AGENDA_id_agenda')
-        ->join('REQUEST as rq', 'rq.id_request', '=', 'rs.REQUEST_id_request')
-        ->join('CUSTOMER as cu', 'cu.id_customer', '=', 'rq.CUSTOMER_id_customer')
-        ->where('a.PROFESSIONAL_id_professional', $idPro)
-        ->select('rt.*', 'cu.name_customer', 'cu.lastname_customer')
-        ->orderByDesc('rt.date_rating')
-        ->get();
-
-    return response()->json([
-        'ok'                => true,
-        'agendas'           => $agendas,
-        'especialidades'    => $especialidades,
-        'misEspecialidades' => $misEspecialidades,
-        'resenas'           => $resenas,
-    ]);
+    return response()->json(['ok' => true, 'data' => $servicios], 200);
 });
 
-Route::post('/profesional/agenda', function (Request $request) {
-    DB::table('AGENDA')->insert([
-        'date_agenda'                  => $request->date_agenda,
-        'start_hour_agenda'            => $request->start_hour_agenda,
-        'end_hour_agenda'              => $request->end_hour_agenda,
-        'status_agenda'                => 1,
-        'PROFESSIONAL_id_professional' => $request->id_professional,
-    ]);
-    return response()->json(['ok' => true, 'mensaje' => 'Horario publicado en tu agenda']);
+Route::get('/servicios/{id}', function ($id) {
+    $servicio = DB::table('SERVICE')->where('id_service', $id)->first();
+    if (!$servicio) {
+        return response()->json(['ok' => false, 'mensaje' => 'Servicio no encontrado'], 404);
+    }
+    return response()->json(['ok' => true, 'data' => $servicio], 200);
 });
 
-Route::post('/profesional/especialidad', function (Request $request) {
-    $existe = DB::table('SPECIALTY_has_PROFESSIONAL')
-        ->where('PROFESSIONAL_id_professional', $request->id_professional)
-        ->where('SPECIALTY_id_specialty', $request->id_specialty)
-        ->exists();
+// POST: Crear un nuevo servicio en el catálogo
+Route::post('/servicios', function (Request $request) {
+    $id = DB::table('SERVICE')->insertGetId([
+        'name_service'             => $request->name_service,
+        'description_service'      => $request->description_service ?? 'Creado vía API REST',
+        'duration_minutes_service' => $request->duration_minutes_service ?? 60,
+        'price_service'            => $request->price_service,
+        'status_service'           => 1,
+        'CATEGORY_id_category'     => $request->CATEGORY_id_category ?? 1,
+    ]);
 
+    $nuevo = DB::table('SERVICE')->where('id_service', $id)->first();
+    return response()->json(['ok' => true, 'mensaje' => 'Servicio creado', 'data' => $nuevo], 201);
+});
+
+// PUT: Actualizar un servicio existente
+Route::put('/servicios/{id}', function (Request $request, $id) {
+    $existe = DB::table('SERVICE')->where('id_service', $id)->exists();
     if (!$existe) {
-        DB::table('SPECIALTY_has_PROFESSIONAL')->insert([
-            'PROFESSIONAL_id_professional' => $request->id_professional,
-            'SPECIALTY_id_specialty'       => $request->id_specialty,
-        ]);
+        return response()->json(['ok' => false, 'mensaje' => 'Servicio no encontrado'], 404);
     }
-    return response()->json(['ok' => true, 'mensaje' => 'Especialidad agregada']);
-});
 
-// 10. PANEL ADMINISTRADOR (KPIs, Categorías y Servicios)
-Route::get('/admin/datos', function () {
-    return response()->json([
-        'ok'             => true,
-        'totalClientes'  => DB::table('CUSTOMER')->count(),
-        'totalPros'      => DB::table('PROFESSIONAL')->count(),
-        'totalServicios' => DB::table('SERVICE')->where('status_service', 1)->count(),
-        'totalReservas'  => DB::table('RESERVATION')->count(),
-        'categorias'     => DB::table('CATEGORY')->where('status_category', 1)->orderBy('name_category')->get(),
-        'servicios'      => DB::table('SERVICE as s')
-            ->join('CATEGORY as c', 'c.id_category', '=', 's.CATEGORY_id_category')
-            ->select('s.*', 'c.name_category')
-            ->orderByDesc('s.id_service')
-            ->get(),
-    ]);
-});
-
-Route::post('/admin/categoria', function (Request $request) {
-    DB::table('CATEGORY')->insert([
-        'name_category'        => $request->name_category,
-        'description_category' => $request->description_category,
-        'status_category'      => 1,
-    ]);
-    return response()->json(['ok' => true, 'mensaje' => 'Categoría creada']);
-});
-
-Route::post('/admin/servicio', function (Request $request) {
-    DB::table('SERVICE')->insert([
+    DB::table('SERVICE')->where('id_service', $id)->update([
         'name_service'             => $request->name_service,
         'description_service'      => $request->description_service,
         'duration_minutes_service' => $request->duration_minutes_service,
         'price_service'            => $request->price_service,
-        'status_service'           => 1,
-        'CATEGORY_id_category'     => $request->id_category,
+        'CATEGORY_id_category'     => $request->CATEGORY_id_category,
     ]);
-    return response()->json(['ok' => true, 'mensaje' => 'Servicio agregado']);
+
+    $actualizado = DB::table('SERVICE')->where('id_service', $id)->first();
+    return response()->json(['ok' => true, 'mensaje' => 'Servicio actualizado', 'data' => $actualizado], 200);
 });
 
-Route::post('/admin/servicio/{id}/toggle', function ($id) {
-    DB::table('SERVICE')->where('id_service', $id)->update(['status_service' => DB::raw('NOT status_service')]);
-    return response()->json(['ok' => true, 'mensaje' => 'Estado actualizado']);
+// PUT: Reprogramar la hora de una cita existente
+Route::put('/reservas/{id}/reprogramar', function (Request $request, $id) {
+    $reserva     = DB::table('RESERVATION')->where('id_reservation', $id)->first();
+    $nuevaAgenda = DB::table('AGENDA')->where('id_agenda', $request->nueva_id_agenda)->where('status_agenda', 1)->first();
+
+    if (!$reserva || !$nuevaAgenda) {
+        return response()->json(['ok' => false, 'mensaje' => 'Reserva o nuevo horario no disponible'], 404);
+    }
+
+    DB::transaction(function () use ($reserva, $nuevaAgenda) {
+        DB::table('AGENDA')->where('id_agenda', $reserva->AGENDA_id_agenda)->update(['status_agenda' => 1]);
+        DB::table('RESERVATION')->where('id_reservation', $reserva->id_reservation)->update([
+            'AGENDA_id_agenda'     => $nuevaAgenda->id_agenda,
+            'datetime_reservation' => $nuevaAgenda->date_agenda . ' ' . $nuevaAgenda->start_hour_agenda,
+            'status_reservation'   => 'Reprogramada',
+        ]);
+        DB::table('AGENDA')->where('id_agenda', $nuevaAgenda->id_agenda)->update(['status_agenda' => 0]);
+    });
+
+    return response()->json(['ok' => true, 'mensaje' => 'Cita reprogramada correctamente'], 200);
+});
+
+// DELETE: Eliminar (desactivar) un servicio del catálogo
+Route::delete('/servicios/{id}', function ($id) {
+    $existe = DB::table('SERVICE')->where('id_service', $id)->exists();
+    if (!$existe) {
+        return response()->json(['ok' => false, 'mensaje' => 'Servicio no encontrado'], 404);
+    }
+
+    DB::table('SERVICE')->where('id_service', $id)->update(['status_service' => 0]);
+    return response()->json(['ok' => true, 'mensaje' => 'Servicio eliminado correctamente'], 200);
+});
+
+// DELETE: Cancelar una reserva y liberar el horario
+Route::delete('/reservas/{id}', function (Request $request, $id) {
+    $reserva = DB::table('RESERVATION')->where('id_reservation', $id)->first();
+    if (!$reserva) {
+        return response()->json(['ok' => false, 'mensaje' => 'Reserva no encontrada'], 404);
+    }
+
+    DB::transaction(function () use ($request, $reserva, $id) {
+        DB::table('RESERVATION')->where('id_reservation', $id)->update(['status_reservation' => 'Cancelada']);
+        DB::table('CANCELLATION')->insert([
+            'reason_cancellation'        => $request->reason_cancellation ?? 'Cancelada vía API REST',
+            'datetime_cancellation'      => now(),
+            'cancelled_by_cancellation'  => 'Cliente',
+            'RESERVATION_id_reservation' => $id,
+        ]);
+        DB::table('AGENDA')->where('id_agenda', $reserva->AGENDA_id_agenda)->update(['status_agenda' => 1]);
+    });
+
+    return response()->json(['ok' => true, 'mensaje' => 'Reserva cancelada y horario liberado'], 200);
 });
